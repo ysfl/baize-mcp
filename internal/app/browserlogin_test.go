@@ -144,10 +144,14 @@ func TestRunBrowserLoginFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("success callback: %v", err)
 	}
-	_, _ = io.Copy(io.Discard, resp.Body)
+	body, _ = io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("success callback status: %d", resp.StatusCode)
+	}
+	// 回跳结果页必须在兑换前完整返回：用户看到的是“登录成功”，而不是连接被拒或空页。
+	if !strings.Contains(string(body), "登录成功") || !strings.Contains(string(body), "Authorization complete") {
+		t.Fatalf("success page should confirm authorization, got: %s", string(body))
 	}
 
 	select {
@@ -257,6 +261,63 @@ func TestCallbackHandlerStateMismatch(t *testing.T) {
 	select {
 	case result := <-callback:
 		t.Fatalf("state mismatch must not terminate the flow, got %q", result.err)
+	default:
+	}
+	// 无关回跳也不得占用一次性名额：随后携带正确 state 的回跳仍必须生效。
+	valid := httptest.NewRecorder()
+	handler.ServeHTTP(valid, httptest.NewRequest(http.MethodGet, "/callback?code=good-code&state=expected-state", nil))
+	if valid.Code != http.StatusOK {
+		t.Fatalf("valid callback after mismatch status: %d", valid.Code)
+	}
+	select {
+	case result := <-callback:
+		if result.code != "good-code" {
+			t.Fatalf("valid callback code: %q", result.code)
+		}
+	default:
+		t.Fatal("valid callback after mismatch should terminate the flow")
+	}
+}
+
+func TestCallbackHandlerReplay(t *testing.T) {
+	callback := make(chan browserCallback, 1)
+	handler := newCallbackHandler("expected-state", callback)
+
+	first := httptest.NewRecorder()
+	handler.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/callback?code=one-time-code&state=expected-state", nil))
+	if first.Code != http.StatusOK {
+		t.Fatalf("first callback status: %d", first.Code)
+	}
+	if !first.Flushed {
+		t.Fatal("callback handler must flush the result page before notifying the login flow")
+	}
+	if !strings.Contains(first.Body.String(), "登录成功") {
+		t.Fatalf("first callback page: %s", first.Body.String())
+	}
+	select {
+	case result := <-callback:
+		if result.code != "one-time-code" {
+			t.Fatalf("first callback code: %q", result.code)
+		}
+	default:
+		t.Fatal("first callback should notify the login flow")
+	}
+
+	// 浏览器刷新、重试或历史记录重开：必须仍拿到可读页面，且不得重复兑换授权码。
+	replay := httptest.NewRecorder()
+	handler.ServeHTTP(replay, httptest.NewRequest(http.MethodGet, "/callback?code=one-time-code&state=expected-state", nil))
+	if replay.Code != http.StatusOK {
+		t.Fatalf("replayed callback status: %d", replay.Code)
+	}
+	if !replay.Flushed {
+		t.Fatal("replayed callback must flush its result page too")
+	}
+	if !strings.Contains(replay.Body.String(), "授权已完成") {
+		t.Fatalf("replayed callback page: %s", replay.Body.String())
+	}
+	select {
+	case result := <-callback:
+		t.Fatalf("replayed callback must not notify the login flow again, got %+v", result)
 	default:
 	}
 }

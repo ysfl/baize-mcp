@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -57,6 +58,9 @@ func runBrowserLogin(ctx context.Context, stderr io.Writer, client *baize.Client
 	server := &http.Server{Handler: newCallbackHandler(state, callback)}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
+	// 回跳服务在授权码兑换结束后才优雅退出：结果页已在处理器内显式 flush，
+	// 这里再等待在途请求写完，避免浏览器拿到被截断的响应或连接被拒。
+	defer closeCallbackServer(server)
 
 	// 信号与超时统一收口：任一触发都关闭回调服务并返回可读错误。
 	watchCtx, stopWatch := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
@@ -81,7 +85,6 @@ func runBrowserLogin(ctx context.Context, stderr io.Writer, client *baize.Client
 		}
 		return "", errors.New("timed out waiting for browser authorization; restart login or retry with --password")
 	}
-	_ = server.Close()
 
 	if result.err != "" {
 		if result.err == "access_denied" {
@@ -99,9 +102,20 @@ type browserCallback struct {
 	err  string
 }
 
-// newCallbackHandler 返回只处理一次回跳的处理器：
+// closeCallbackServer 优雅关闭一次性回跳服务：等待在途请求完成，超时后退化为强制关闭。
+func closeCallbackServer(server *http.Server) {
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		_ = server.Close()
+	}
+}
+
+// newCallbackHandler 返回处理回跳的处理器：
 // 校验 state 防 CSRF，返回简短双语结果页，并通过通道把结果交给登录主流程。
+// 一次登录只向主流程通知一次；页面刷新、浏览器重试或重复回跳返回“授权已完成”。
 func newCallbackHandler(expectedState string, callback chan<- browserCallback) http.Handler {
+	var completed atomic.Bool
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		if !strings.HasSuffix(r.URL.Path, "/callback") {
@@ -111,25 +125,40 @@ func newCallbackHandler(expectedState string, callback chan<- browserCallback) h
 		state := query.Get("state")
 		if state == "" || subtleStateMismatch(state, expectedState) {
 			// state 不匹配视为无关回跳：直接拒绝但不终止等待，避免恶意回调打断正常登录。
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(cliCallbackHTML("state-mismatch", "登录状态校验失败", "State check failed")))
+			writeCallbackPage(w, http.StatusBadRequest, cliCallbackHTML("state-mismatch", "登录状态校验失败", "State check failed"))
+			return
+		}
+		if !completed.CompareAndSwap(false, true) {
+			// 主流程已收到过回跳：仍返回可读结果页，但不再重复通知或兑换授权码。
+			writeCallbackPage(w, http.StatusOK, cliCallbackHTML("", "授权已完成", "Authorization already completed"))
 			return
 		}
 		if errCode := query.Get("error"); errCode != "" {
-			_, _ = w.Write([]byte(cliCallbackHTML(errCode, "已取消授权", "Authorization canceled")))
+			writeCallbackPage(w, http.StatusOK, cliCallbackHTML(errCode, "已取消授权", "Authorization canceled"))
 			callback <- browserCallback{err: errCode}
 			return
 		}
 		code := query.Get("code")
 		if code == "" {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(cliCallbackHTML("missing-code", "回跳缺少授权码", "Missing authorization code")))
+			writeCallbackPage(w, http.StatusBadRequest, cliCallbackHTML("missing-code", "回跳缺少授权码", "Missing authorization code"))
 			callback <- browserCallback{err: "missing_code"}
 			return
 		}
-		_, _ = w.Write([]byte(cliCallbackHTML("", "登录成功", "Authorization complete")))
+		writeCallbackPage(w, http.StatusOK, cliCallbackHTML("", "登录成功", "Authorization complete"))
 		callback <- browserCallback{code: code}
 	})
+}
+
+// writeCallbackPage 输出回跳结果页并在通知主流程前显式 flush：
+// 主流程随后会关闭回跳服务，未 flush 的响应可能被截断成空页或连接被拒。
+func writeCallbackPage(w http.ResponseWriter, status int, body string) {
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+	}
+	_, _ = io.WriteString(w, body)
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
 }
 
 // subtleStateMismatch 以常量时间比较回跳 state 与期望值，避免时序侧信道。
