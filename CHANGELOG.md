@@ -4,6 +4,18 @@
 
 This file records user-visible changes in published Baize MCP versions.
 
+## Unreleased
+
+### 中文
+
+- 修复浏览器登录回跳页偶发空白或“拒绝连接”：授权成功后会先把结果页完整返回，再结束本机回调服务。
+- 重复打开或刷新回跳链接时会看到“授权已完成”提示，不再报错，也不会重复使用授权码。
+
+### English
+
+- Fixed occasional blank or "connection refused" pages after browser sign-in: the result page now finishes loading before the local callback service shuts down.
+- Reopening or refreshing the callback link now shows "Authorization already completed" instead of an error, and the authorization code is never reused.
+
 ## 0.1.7 - 2026-10-21
 
 ### 中文
