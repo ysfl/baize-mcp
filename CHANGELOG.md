@@ -4,7 +4,7 @@
 
 This file records user-visible changes in published Baize MCP versions.
 
-## Unreleased
+## 0.1.8 - 2026-12-02
 
 ### 中文
 

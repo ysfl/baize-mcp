@@ -3,6 +3,36 @@
   "generatedAt": "2026-10-21T00:00:00Z",
   "entries": [
     {
+      "version": "0.1.8",
+      "tag": "v0.1.8",
+      "channel": "stable",
+      "releasedAt": "2026-12-02",
+      "minimumBaizeVersion": "0.3.5",
+      "transport": "stdio",
+      "title": {
+        "zh": "登录回跳修复",
+        "en": "Sign-in callback fix"
+      },
+      "summary": {
+        "zh": "修复浏览器登录回跳页偶发空白或连接被拒；重复打开或刷新回跳链接显示“授权已完成”，授权码只使用一次。",
+        "en": "Fixes blank or connection-refused pages after browser sign-in; reopening or refreshing the callback link now shows that authorization is already complete, and the code is used once."
+      },
+      "items": {
+        "zh": [
+          "授权成功后先返回“登录成功”结果页，再结束本机回环回调服务，避免回跳页被截断。",
+          "重复打开、刷新或从浏览器历史重新进入回跳链接时显示“授权已完成”，不再报错。",
+          "授权码只使用一次，不会重复兑换。",
+          "不改变最低兼容白泽版本（0.3.5）、登录方式、已发布工具及其权限。"
+        ],
+        "en": [
+          "The \"signed in\" result page is returned before the local loopback callback service stops, so the callback page is no longer cut off.",
+          "Reopening, refreshing, or revisiting the callback link from browser history shows \"Authorization already completed\" instead of an error.",
+          "The authorization code is used once and never exchanged twice.",
+          "No change to the minimum compatible Baize version (0.3.5), sign-in methods, published tools, or their permissions."
+        ]
+      }
+    },
+    {
       "version": "0.1.7",
       "tag": "v0.1.7",
       "channel": "stable",
